@@ -166,13 +166,15 @@ def test_macro_endpoint_rejects_unknown_range_and_section():
     config = client.get("/api/config").json()
     sections = {s["id"]: s for s in config["live_sections"]}
     assert list(sections) == ["vix", "stocks", "comparisons", "futures_basis", "global_equities", "macro",
-                              "inflation", "labor", "pmi", "nowcasts", "housing", "consumer", "sentiment",
-                              "financial_conditions", "japan_yields", "japan_fx", "us_jp_gaps", "commodities"]
+                              "inflation", "labor", "pmi", "nowcasts", "china_flow", "housing", "consumer", "sentiment",
+                              "financial_conditions", "fed_liquidity", "japan_yields", "japan_fx", "us_jp_gaps", "commodities"]
     assert sections["stocks"]["tab"] == "markets" and sections["commodities"]["tab"] == "markets"
+    # Live tape (intraday feeds) sits on Markets; daily/infrequent fundamentals stay on Macro.
+    assert all(sections[key]["tab"] == "markets" for key in (
+        "global_equities", "macro", "japan_fx", "us_jp_gaps"))
     assert all(sections[key]["tab"] == "macro" for key in (
-        "comparisons", "futures_basis", "global_equities", "macro", "inflation", "labor", "pmi",
-        "nowcasts", "housing", "consumer", "sentiment", "financial_conditions", "japan_yields",
-        "japan_fx", "us_jp_gaps"))
+        "comparisons", "futures_basis", "inflation", "labor", "pmi",
+        "nowcasts", "housing", "consumer", "sentiment", "financial_conditions", "fed_liquidity", "japan_yields"))
     assert sections["stocks"]["chart_mode"] == sections["global_equities"]["chart_mode"] == "percent_change"
     assert sections["global_equities"]["symbols"] is None and sections["global_equities"]["hidden"] is False
     assert all(s["chart_mode"] is None for key, s in sections.items() if key not in ("stocks", "global_equities"))

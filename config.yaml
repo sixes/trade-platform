@@ -298,7 +298,7 @@ live_sections:
             futures: {type: yahoo, symbol: "BTC=F"}
             spot: {type: yahoo, symbol: "BTC-USD"}
   - id: global_equities
-    tab: macro
+    tab: markets          # live tape: intraday Yahoo quotes, so it belongs on Markets, not Macro
     title: Global Equity Indices
     chart_mode: percent_change
     series:
@@ -333,7 +333,7 @@ live_sections:
         sources: [{type: yahoo, symbol: "^KS11", timezone: Asia/Seoul}]
         live: [{type: yahoo, symbol: "^KS11", timezone: Asia/Seoul}]
   - id: macro
-    tab: macro
+    tab: markets          # live tape: intraday yields, credit ETFs and DXY
     title: Rates, Credit & Dollar
     curve: true            # show Treasury curve spreads in the header
     series:
@@ -405,7 +405,7 @@ live_sections:
         title: Inflation, year over year
         mode: rate_level
         series: [CPI_YOY, CORE_CPI_YOY, CORE_PCE_YOY, PPI_YOY]
-        note: "CPI and PPI from BLS, PCE from BEA, all via FRED. PPI is final demand; core measures exclude food and energy. Monthly observations are published with a lag and are revised."
+        note: "CPI and PPI from BLS, PCE from BEA, all via FRED. PPI is final demand; core measures exclude food and energy. Monthly observations are published with a lag and are revised. October 2025 CPI was never collected (government shutdown), so the October 2026 CPI/core-CPI year-over-year base is linearly interpolated from September and November 2025; that one point is an estimate, not a published BLS figure."
     series:
       - key: CPI_YOY
         label: CPI YoY
@@ -540,6 +540,84 @@ live_sections:
         label: Core PCE YoY (actual)
         unit: pct
         sources: [{type: fred, id: PCEPILFE, transform: yoy, label: "BEA core PCE via FRED"}]
+  - id: china_flow
+    tab: china
+    title: China Accounts & Liquidity
+    daily_only: true
+    default_range: 5y
+    ranges: [1y, 3y, 5y]
+    refresh_seconds: 3600
+    groups:
+      - id: new_accounts
+        title: New A-share accounts (SSE, monthly)
+        mode: dual_axis
+        series: [SSE_NEW_ACCOUNTS, SSE_NEW_ACCOUNTS_MOM, SSE_NEW_ACCOUNTS_YOY]
+        right_series: [SSE_NEW_ACCOUNTS_MOM, SSE_NEW_ACCOUNTS_YOY]
+        dashed_series: [SSE_NEW_ACCOUNTS_MOM, SSE_NEW_ACCOUNTS_YOY]
+        colors: ["#38bdf8", "#4ade80", "#f472b6"]
+        left_unit: index
+        right_unit: pct
+        left_label: "New accounts (10k/month)"
+        right_label: "MoM / YoY change (%)"
+        y_label: "New A-share accounts (left, 10k) · MoM / YoY % (right)"
+        note: "Shanghai Stock Exchange monthly new A-share account openings (万户) from the SSE statistical monthly report; the nationwide CSDC new-investor series was discontinued after Aug 2023, so SSE openings are the closest live proxy. Online archive starts Jan 2022. MoM/YoY are computed from the monthly counts; account openings are a retail sentiment indicator, not a measure of net inflows."
+      - id: liquidity
+        title: Money supply liquidity (M1 / M2 YoY)
+        mode: rate_level
+        unit: pct
+        series: [CN_M1_YOY, CN_M2_YOY, CN_M1_M2_SPREAD]
+        colors: ["#38bdf8", "#f5a524", "#4ade80"]
+        note: "PBOC money supply year-over-year growth via Eastmoney. M1 uses the revised definition from Jan 2025 (adds personal demand deposits and payment-provider reserves), so earlier M1 readings are not strictly comparable. The M1−M2 'scissors gap' gauges money activation: a rising gap means deposits are shifting toward transactional balances, historically supportive for A-share risk appetite."
+      - id: margin_balance
+        title: Leveraged financing balance (daily)
+        mode: dual_axis
+        series: [CN_FIN_BALANCE, CN_FIN_BALANCE_MOM, CN_FIN_BALANCE_YOY]
+        right_series: [CN_FIN_BALANCE_MOM, CN_FIN_BALANCE_YOY]
+        dashed_series: [CN_FIN_BALANCE_MOM, CN_FIN_BALANCE_YOY]
+        colors: ["#38bdf8", "#4ade80", "#f472b6"]
+        left_unit: index
+        right_unit: pct
+        left_label: "Financing balance (¥100M)"
+        right_label: "MoM / YoY change (%)"
+        y_label: "Combined SSE+SZSE financing balance (left, ¥100M) · MoM / YoY % (right)"
+        note: "Daily combined Shanghai+Shenzhen financing balance (融资余额, 亿元) from Eastmoney's margin summary — the leveraged long book of A-share investors. MoM/YoY reference the prior month-end and prior-year month-end balance. Rising balance means leverage is being added; sharp drops flag deleveraging."
+    series:
+      - key: SSE_NEW_ACCOUNTS
+        label: New A-share accounts (10k)
+        unit: index
+        sources: [{type: sse_new_accounts, label: "SSE statistical monthly report"}]
+      - key: SSE_NEW_ACCOUNTS_MOM
+        label: Accounts MoM
+        unit: pct
+        sources: [{type: derived_change, base: SSE_NEW_ACCOUNTS, months: 1, label: "MoM change vs prior month"}]
+      - key: SSE_NEW_ACCOUNTS_YOY
+        label: Accounts YoY
+        unit: pct
+        sources: [{type: derived_change, base: SSE_NEW_ACCOUNTS, months: 12, label: "YoY change vs same month last year"}]
+      - key: CN_M1_YOY
+        label: M1 YoY
+        unit: pct
+        sources: [{type: cn_money_supply, measure: M1, label: "PBOC M1 via Eastmoney"}]
+      - key: CN_M2_YOY
+        label: M2 YoY
+        unit: pct
+        sources: [{type: cn_money_supply, measure: M2, label: "PBOC M2 via Eastmoney"}]
+      - key: CN_M1_M2_SPREAD
+        label: M1 − M2 scissors gap
+        unit: pct
+        sources: [{type: derived_spread, left: CN_M1_YOY, right: CN_M2_YOY, label: "M1 YoY minus M2 YoY"}]
+      - key: CN_FIN_BALANCE
+        label: Financing balance (¥100M)
+        unit: index
+        sources: [{type: cn_fin_balance, label: "Eastmoney SSE+SZSE margin summary"}]
+      - key: CN_FIN_BALANCE_MOM
+        label: Balance MoM
+        unit: pct
+        sources: [{type: derived_change, base: CN_FIN_BALANCE, months: 1, label: "MoM vs prior month-end"}]
+      - key: CN_FIN_BALANCE_YOY
+        label: Balance YoY
+        unit: pct
+        sources: [{type: derived_change, base: CN_FIN_BALANCE, months: 12, label: "YoY vs prior-year month-end"}]
   - id: housing
     tab: macro
     title: Housing
@@ -555,16 +633,17 @@ live_sections:
         series: [MORTGAGE30, MORTGAGE15]
         note: "Freddie Mac Primary Mortgage Market Survey, weekly. The 30-year fixed is the standard affordability reference; the 15-year usually trades lower."
       - id: price_vs_rent
-        title: House price vs rent
+        title: House prices vs rent
         mode: dual_axis
-        series: [MEDIAN_PRICE, RENT]
-        right_series: [MEDIAN_PRICE]
+        series: [RENT, MEDIAN_PRICE, EXISTING_PRICE]
+        right_series: [MEDIAN_PRICE, EXISTING_PRICE]
+        colors: ["#38bdf8", "#f5a524", "#4ade80"]
         left_label: "Rent ($/month)"
-        right_label: "Median house price ($)"
+        right_label: "Median sale price ($)"
         left_unit: usd
         right_unit: usd
-        y_label: "Rent (left) and median house price (right)"
-        note: "Census median sales price of houses sold (quarterly, right axis) versus the Zillow Observed Rent Index for the United States (monthly, left axis). Different universes, vintages and revision schedules."
+        y_label: "Rent (left) · new & existing-home median prices (right)"
+        note: "Zillow Observed Rent Index for the United States (monthly, left axis) versus two monthly median sale prices on the right axis: new houses sold (Census MSPNHSUS, amber) and existing homes (NAR HOSMEDUSM052N, green). Existing homes are the bulk of the market; new homes are a smaller, builder-driven slice that often prices differently. All three series run through the latest month; the broader all-homes Census median (MSPUS) is quarterly and lags a full quarter behind. Different universes, vintages and revision schedules. The existing-home line starts Oct 2025: FRED's NAR series (HOSMEDUSM052N) only publishes from that month, and NAR's longer history is paywalled, so it cannot fill the full 5-year window."
     series:
       - key: MORTGAGE30
         label: 30-year fixed mortgage rate
@@ -575,9 +654,13 @@ live_sections:
         unit: pct
         sources: [{type: fred, id: MORTGAGE15US, label: "Freddie Mac via FRED"}]
       - key: MEDIAN_PRICE
-        label: Median house price
+        label: Median new-house price
         unit: usd
-        sources: [{type: fred, id: MSPUS, label: "Census via FRED"}]
+        sources: [{type: fred, id: MSPNHSUS, label: "Census new-home sales via FRED (monthly)"}]
+      - key: EXISTING_PRICE
+        label: Median existing-home price
+        unit: usd
+        sources: [{type: fred, id: HOSMEDUSM052N, label: "NAR existing-home sales via FRED (monthly)"}]
       - key: RENT
         label: National rent (Zillow)
         unit: usd
@@ -603,6 +686,23 @@ live_sections:
         y_label: "Dollars per gallon"
         series: [GASOLINE]
         note: "EIA weekly retail price for regular all formulations, Monday survey; national average before taxes."
+      - id: consumer_confidence
+        title: Consumer Confidence
+        mode: dual_axis
+        unit: index
+        y_label: "Index level (left) · MoM / YoY change % (right)"
+        left_unit: index
+        right_unit: pct
+        left_label: "Confidence index"
+        right_label: "MoM / YoY change (%)"
+        series: [UMCSENT, UMCSENT_MOM, UMCSENT_YOY]
+        right_series: [UMCSENT_MOM, UMCSENT_YOY]
+        dashed_series: [UMCSENT_MOM, UMCSENT_YOY]
+        colors: ["#38bdf8", "#4ade80", "#f472b6"]
+        levels:
+          - {value: 80, label: "Healthy"}
+          - {value: 50, label: "Deep pessimism"}
+        note: "University of Michigan Consumer Sentiment Index (1966 = 100), a monthly survey of household confidence in personal finances and the economy. The latest month is UMich's preliminary release, merged onto FRED's finalized history because FRED's UMCSENT lags the preliminary by a few weeks; readings near or below 50 have historically marked deep pessimism. The right axis overlays month-over-month and year-over-year percent changes (the same M-M / Y-Y figures UMich publishes). The Conference Board / OECD Consumer Confidence Index (CSCICP03USM665S, 100 = long-run average) is also on FRED but was discontinued after January 2024."
     series:
       - key: REDBOOK_YOY
         label: Redbook same-store sales YoY
@@ -612,6 +712,20 @@ live_sections:
         label: US regular gasoline (per gallon)
         unit: usd
         sources: [{type: fred, id: GASREGW, label: "EIA via FRED"}]
+      - key: UMCSENT
+        label: U. Michigan Consumer Sentiment
+        unit: index
+        sources:
+          - {type: umich_sentiment, label: "U. Michigan (FRED history + latest preliminary)"}
+          - {type: fred, id: UMCSENT, label: "U. Michigan via FRED (finalized only)"}
+      - key: UMCSENT_MOM
+        label: Sentiment MoM
+        unit: pct
+        sources: [{type: derived_change, base: UMCSENT, months: 1, label: "MoM change vs prior month"}]
+      - key: UMCSENT_YOY
+        label: Sentiment YoY
+        unit: pct
+        sources: [{type: derived_change, base: UMCSENT, months: 12, label: "YoY change vs same month last year"}]
   - id: sentiment
     tab: macro
     title: Sentiment, Breadth & Valuation
@@ -769,6 +883,62 @@ live_sections:
         unit: index
         note: "Positive = tighter than average, negative = looser. Weekly, released Wednesday with a one-week lag."
         sources: [{type: fred, id: NFCI}]
+  - id: fed_liquidity
+    tab: macro
+    title: Fed Liquidity & Funding
+    daily_only: true
+    default_range: 3y
+    ranges: [6m, 1y, 3y, 5y]
+    refresh_seconds: 3600
+    groups:
+      - id: reserves_tga_rrp
+        title: Bank reserves / TGA / ON RRP
+        mode: level
+        unit: usd_bn
+        span_gaps: true      # weekly reserves and TGA share the date axis with daily ON RRP
+        y_label: "USD billions"
+        series: [RESERVES, TGA, RRP]
+        note: "Fed H.4.1 reserve balances and Treasury General Account are weekly averages (week ending Wednesday, released Thursday); ON RRP is the daily New York Fed operation total. A rising TGA or RRP drains reserves, a falling one adds them. Weekly points are connected across the days in between."
+      - id: sofr_iorb_gap
+        title: SOFR − IORB gap
+        mode: level
+        unit: bp
+        y_label: "SOFR minus IORB (bp)"
+        series: [SOFR_IORB]
+        levels:
+          - {value: 0, label: "SOFR = IORB"}
+        note: "Secured overnight funding cost relative to what the Fed pays banks on reserves. A persistently positive gap means repo funding is scarce relative to reserves; spikes at month-, quarter- and year-end are normal. SOFR is published the next business day."
+      - id: sofr_iorb
+        title: SOFR / IORB
+        mode: rate_level
+        span_gaps: true      # IORB prints every calendar day, SOFR only on business days
+        series: [SOFR, IORB]
+        note: "The two rates behind the gap. IORB is an administered rate that only moves at FOMC decisions; it replaced IOER on 2021-07-29."
+    series:
+      - key: RESERVES
+        label: Bank reserve balances at the Fed ($bn, weekly avg)
+        unit: usd_bn
+        sources: [{type: fred, id: WRESBAL, scale: 0.001, label: "Fed H.4.1 via FRED"}]
+      - key: TGA
+        label: Treasury General Account ($bn, weekly avg)
+        unit: usd_bn
+        sources: [{type: fred, id: WTREGEN, scale: 0.001, label: "Fed H.4.1 via FRED"}]
+      - key: RRP
+        label: Overnight reverse repo, ON RRP ($bn, daily)
+        unit: usd_bn
+        sources: [{type: fred, id: RRPONTSYD, label: "NY Fed via FRED"}]
+      - key: SOFR
+        label: Secured Overnight Financing Rate (SOFR)
+        unit: pct
+        sources: [{type: fred, id: SOFR, label: "NY Fed via FRED"}]
+      - key: IORB
+        label: Interest on reserve balances (IORB)
+        unit: pct
+        sources: [{type: fred, id: IORB, label: "Fed via FRED"}]
+      - key: SOFR_IORB
+        label: SOFR − IORB gap
+        unit: bp
+        sources: [{type: derived_spread, left: SOFR, right: IORB, scale: 100, label: "SOFR minus IORB"}]
   - id: japan_yields
     tab: macro
     title: Japan Government Bond Yields
@@ -794,7 +964,7 @@ live_sections:
         note: "Japan MOF par yield curve, published once a day after the Tokyo close (no intraday data)."
         sources: [{type: mof_jgb, tenor: 30Y, label: "Japan MOF"}]
   - id: japan_fx
-    tab: macro
+    tab: markets          # live tape: intraday Yahoo FX and volatility proxies
     title: Japan FX & Volatility
     series:
       - key: USDJPY
@@ -821,7 +991,7 @@ live_sections:
         sources: [{type: yahoo, symbol: CEW, label: "Yahoo CEW proxy"}]
         live: [{type: yahoo, symbol: CEW}]
   - id: us_jp_gaps
-    tab: macro
+    tab: markets          # live tape: the US yield side updates intraday (JGB side is daily MOF)
     title: US - Japan Government Yield Gaps
     series:
       - key: USJP2Y
@@ -911,6 +1081,20 @@ live_sections:
             label: WTI crude spot FOB Cushing (EIA via FRED, daily, $/bbl)
             note: "EIA daily spot price; published with a 1-2 business day lag, no intraday data."
             sources: [{type: fred, id: DCOILWTICO, label: "EIA WTI spot"}]
+      - key: NATGAS
+        label: Natural gas
+        unit: usd
+        default_variant: futures
+        variants:
+          futures:
+            label: Natural gas (NYMEX Henry Hub front month via Sina, $/MMBtu)
+            note: "Sina 美国天然气 (hf_NG), refreshed every 5 seconds."
+            sources: [{type: sina, symbol: NG, label: "Sina Henry Hub gas"}, {type: yahoo, symbol: "NG=F"}]
+            live: [{type: sina, symbol: NG}, {type: yahoo, symbol: "NG=F"}]
+          spot:
+            label: Henry Hub natural gas spot (EIA via FRED, daily, $/MMBtu)
+            note: "EIA daily Henry Hub spot price; published with a 1-2 business day lag, no intraday data."
+            sources: [{type: fred, id: DHHNGSP, label: "EIA Henry Hub spot"}]
       - key: COPPER
         label: Copper (COMEX front month via Sina, $/lb)
         unit: usd

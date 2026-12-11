@@ -117,14 +117,15 @@
   }
 
   // Unit-aware formatting for the mini cards: yields in % with bp changes, ETF prices in $, indices plain.
-  const fmtValue = (v, unit) => (v == null ? "-" : unit === "pct" ? `${num(v, 2)}%` : unit === "pp" ? `${num(v, 1)} pp` : unit === "bp" ? `${num(v, 0)} bp` : unit === "usd" ? `$${num(v, 2)}` : unit === "jpy" ? `¥${num(v, 0)}` : unit === "k" ? `${num(v, 0)}K` : num(v, unit === "fx" ? 3 : 2));
-  const fmtPrecise = (v, unit) => (v == null ? "-" : unit === "pct" ? `${num(v, 3)}%` : unit === "pp" ? `${num(v, 2)} pp` : unit === "bp" ? `${num(v, 1)} bp` : unit === "usd" ? `$${num(v, 2)}` : unit === "jpy" ? `¥${num(v, 1)}` : unit === "k" ? `${num(v, 1)}K` : unit === "vol" ? num(v, 2) : num(v, 3));
+  const fmtValue = (v, unit) => (v == null ? "-" : unit === "pct" ? `${num(v, 2)}%` : unit === "pp" ? `${num(v, 1)} pp` : unit === "bp" ? `${num(v, 0)} bp` : unit === "usd" ? `$${num(v, 2)}` : unit === "jpy" ? `¥${num(v, 0)}` : unit === "k" ? `${num(v, 0)}K` : unit === "usd_bn" ? `$${Number(v).toLocaleString("en-US", {maximumFractionDigits: 1})}B` : num(v, unit === "fx" ? 3 : 2));
+  const fmtPrecise = (v, unit) => (v == null ? "-" : unit === "pct" ? `${num(v, 3)}%` : unit === "pp" ? `${num(v, 2)} pp` : unit === "bp" ? `${num(v, 1)} bp` : unit === "usd" ? `$${num(v, 2)}` : unit === "jpy" ? `¥${num(v, 1)}` : unit === "k" ? `${num(v, 1)}K` : unit === "usd_bn" ? `$${Number(v).toLocaleString("en-US", {maximumFractionDigits: 1})}B` : unit === "vol" ? num(v, 2) : num(v, 3));
   const fmtChange = (chg, unit, base) => {
     if (chg == null) return "-";
     if (unit === "pct") return `${signed(chg * 100, 0)} bp`;
     if (unit === "pp") return `${signed(chg, 1)} pp`;
     if (unit === "bp") return `${signed(chg, 1)} bp`;
     if (unit === "k") return `${signed(chg, 0)}K`;
+    if (unit === "usd_bn") return `${signed(chg, 1)}B`;
     if (unit === "usd" || unit === "jpy") return `${signed(chg, unit === "jpy" ? 0 : 2)}${base ? ` (${signed((chg / (base - chg)) * 100, 2)}%)` : ""}`;
     return signed(chg, unit === "ratio" ? 3 : unit === "fx" ? 3 : 2);
   };
@@ -163,8 +164,13 @@
 
   function renderRowSummaries() {
     const ts = state.market.term_structure || {};
-    const tsParts = Object.values(ts).map((t) => `${t.numerator}/${t.denominator} ${num(t.value, 3)} (${t.state})`);
-    $("#term-structure").textContent = tsParts.length ? `term structure: ${tsParts.join(" | ")}` : "";
+    renderTermStructure(ts);
+    const entries = Object.values(ts);
+    const inverted = entries.some((t) => t.value != null && t.value > 1.0);
+    const tsEl = $("#term-structure");
+    tsEl.textContent = entries.length ? (inverted ? "Term structure: BACKWARDATION" : "Term structure: contango") : "";
+    tsEl.style.color = inverted ? "var(--red)" : "";
+    tsEl.style.fontWeight = inverted ? "700" : "";
 
     const vix = state.market.vix.metrics, skew = state.market.skew.metrics, fg = state.market.fear_greed;
     setSummary("card-vix", `${num(vix.value)} ${vix.level || ""} · IV rank ${num(vix.iv_rank, 0)}`);
@@ -172,6 +178,37 @@
     setSummary("card-fg", fg && fg.score != null ? `${num(fg.score, 0)} ${fg.rating}` : "unavailable");
     setSummary("card-volcomplex", Object.entries(state.market.indices || {}).filter(([, d]) => !d.error).map(([k, d]) => `${k} ${num(d.metrics.value, 2)}`).join(" · "));
     setSummary("regime-card", state.market.regime ? state.market.regime.title : "");
+  }
+
+  // Explicit VIX term-structure readout: a BACKWARDATION/CONTANGO status block plus a tile per ratio.
+  // A ratio above 1 means front-month vol exceeds longer-dated vol (curve inverted = near-term stress).
+  function renderTermStructure(ts) {
+    const panel = $("#term-structure-panel");
+    if (!panel) return;
+    const entries = Object.values(ts || {});
+    if (!entries.length) { panel.className = "ts-panel hidden"; panel.innerHTML = ""; return; }
+    const inverted = entries.some((t) => t.value != null && t.value > 1.0);
+    const state = inverted ? "backwardation" : "contango";
+    const tiles = entries.map((t) => {
+      const v = t.value;
+      const inv = v != null && v > 1.0;
+      const cls = v == null ? "" : inv ? "inverted" : "normal";
+      const chip = v == null ? "no data" : inv ? "▲ inverted" : "▼ normal";
+      const pct = v == null ? 50 : Math.max(0, Math.min(100, (v - 0.85) / 0.30 * 100));
+      return `<div class="ts-ratio ${cls}">
+        <div class="ts-ratio-label">${esc(t.numerator)} / ${esc(t.denominator)}</div>
+        <div><span class="ts-ratio-value">${num(v, 3)}</span><span class="ts-ratio-chip">${chip}</span></div>
+        <div class="ts-gauge"><div class="ts-gauge-mark"></div><div class="ts-gauge-pointer" style="left:${pct.toFixed(1)}%"></div></div>
+      </div>`;
+    }).join("");
+    panel.className = `ts-panel ts-${state}`;
+    panel.innerHTML = `
+      <div class="ts-status">
+        <span class="ts-state-badge">${inverted ? "BACKWARDATION" : "CONTANGO"}</span>
+        <span class="ts-state-sub">${inverted ? "Curve inverted · near-term stress" : "Upward-sloping curve · calm"}</span>
+      </div>
+      <div class="ts-ratios">${tiles}</div>
+      <p class="ts-explain">Backwardation: front-month volatility trades above longer-dated volatility (ratio &gt; 1) — the cleanest near-term risk-off signal in equity volatility. Contango (ratio &lt; 1) is the normal upward-sloping curve. Gauge spans 0.85–1.15; the centre tick is parity (1.0).</p>`;
   }
 
   // ------------------------------------------------------------------ live chart sections (rates/credit/dollar, commodities)
@@ -196,6 +233,7 @@
   function buildLiveSections(sections, defaultRange) {
     const liveHost = $("#live-sections");
     const macroHost = $("#macro-sections");
+    const chinaHost = $("#china-sections");
     const template = $("#live-section-template");
     (sections || []).forEach((section) => {
       let node;
@@ -207,7 +245,7 @@
         node = template.content.firstElementChild.cloneNode(true);
         node.id = `card-${section.id}`;
         node.querySelector("h2").textContent = section.title;
-        (section.tab === "macro" ? macroHost : liveHost).appendChild(node);
+        (section.tab === "macro" ? macroHost : section.tab === "china" ? chinaHost : liveHost).appendChild(node);
       }
       const hasGroups = Array.isArray(section.groups) && section.groups.length > 0;
       const hasSeries = !!section.has_series;
@@ -568,7 +606,7 @@
           <div class="comparison-message muted small" role="status"></div>
           <div class="macro-chart"><canvas id="comparison-${domKey(ctl.id)}-${domKey(group.id)}"></canvas></div>
           <div class="comparison-sources small"></div>
-          <p class="comparison-note muted small">${esc(group.note || "")} ${group.mode === "dual_axis" ? "Quarterly points are connected across months with no new observation." : "Gaps indicate no observation; no interpolation."}</p>
+          <p class="comparison-note muted small">${esc(group.note || "")} ${group.mode === "dual_axis" ? "Quarterly points are connected across months with no new observation." : group.span_gaps ? "" : "Gaps indicate no observation; no interpolation."}</p>
         </div>`).join("");
       container.dataset.built = "true";
     }
@@ -581,6 +619,7 @@
       const levelMode = group.mode === "level";
       const dualMode = group.mode === "dual_axis";
       const rightNames = new Set(dualMode ? (group.right_series || []) : []);
+      const dashedNames = new Set(group.dashed_series || []);
       const onRight = (i) => rightNames.has(group.series[i]);
       const levelUnit = group.unit || entries.find((entry) => entry.unit)?.unit || "index";
       const fmtLevel = (value) => fmtValue(value, levelUnit);
@@ -618,7 +657,7 @@
         : `${group.y_label || (dualMode ? "Levels" : levelMode ? "Level" : "Rate (%)")}${missing.length ? ` · Missing series: ${missing.join(", ")}` : ""}`;
       if (error) return;
       const bounds = group.target_bounds || [];
-      const colors = ["#38bdf8", "#f5a524", "#a78bfa", "#5eead4", "#5eead4"];
+      const colors = group.colors || ["#38bdf8", "#f5a524", "#a78bfa", "#5eead4", "#5eead4"];
       const datasets = group.series.map((name, i) => ({
         label: entries[i].label || name,
         data: dates.map((day) => {
@@ -628,14 +667,15 @@
         borderColor: colors[i % colors.length], borderWidth: 1.7,
         pointBackgroundColor: colors[i % colors.length],
         pointRadius: (context) => {
+          if (group.span_gaps) return 0;
           const points = context.dataset.data, index = context.dataIndex;
           return Number.isFinite(points[index]) && !Number.isFinite(points[index - 1]) && !Number.isFinite(points[index + 1]) ? 3 : 0;
         },
         pointHitRadius: 10,
         yAxisID: dualMode ? (onRight(i) ? "y1" : "y") : undefined,
-        tension: 0, spanGaps: dualMode, fill: false,
+        tension: 0, spanGaps: dualMode || !!group.span_gaps, fill: false,
         stepped: bounds.includes(name) ? "before" : false,
-        borderDash: name === bounds[0] ? [5, 4] : name === bounds[1] ? [2, 3] : [],
+        borderDash: dashedNames.has(name) ? [2, 3] : name === bounds[0] ? [5, 4] : name === bounds[1] ? [2, 3] : [],
       }));
       const smaWindow = priceChange ? 0 : Math.max(0, Number(group.sma) || 0);
       if (smaWindow) {
@@ -714,10 +754,11 @@
         const absMax = Math.max(1, ...allVals.map(Math.abs)) * 1.05;
         yScale.min = -absMax;
         yScale.max = absMax;
-      } else if (!dualMode && (group.levels || []).length) {
+      } else if ((group.levels || []).length) {
         // Keep every threshold on-canvas; otherwise the lines that matter most (e.g. HY crisis at 8,
-        // CAPE long-run average at 20) silently fall outside an auto-scaled axis.
-        const values = datasets.flatMap((ds) => ds.data.filter(Number.isFinite))
+        // CAPE long-run average at 20) silently fall outside an auto-scaled axis. In dual-axis mode
+        // only the left-axis datasets share this scale, so the right-axis (%) lines don't stretch it.
+        const values = datasets.filter((ds) => ds.yAxisID !== "y1").flatMap((ds) => ds.data.filter(Number.isFinite))
           .concat(group.levels.map((level) => Number(level.value)).filter(Number.isFinite));
         const lo = Math.min(...values), hi = Math.max(...values);
         const pad = (hi - lo) * 0.04 || Math.abs(hi || 1) * 0.02;
@@ -740,7 +781,7 @@
               title: (items) => items[0]?.label || "",
               label: (item) => `${item.dataset.label}: ${priceChange ? `${signed(item.parsed.y, 2)}%` : dualMode ? money(item.parsed.y, entries[item.datasetIndex].unit || (onRight(item.datasetIndex) ? rightUnit : leftUnit)) : levelMode ? fmtLevel(item.parsed.y) : `${num(item.parsed.y, 3)}%`}${priceChange ? ` (${fmtPrecise(values[item.datasetIndex].get(item.label), entries[item.datasetIndex].unit)})` : ""}`,
               afterBody: (items) => {
-                if (dualMode) return [];
+                if (dualMode || group.span_gaps) return [];
                 const day = items[0]?.label;
                 return group.series.filter((_, i) => !Number.isFinite(values[i].get(day))).map((name) => `${name}: no observation`);
               },

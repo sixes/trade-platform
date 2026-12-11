@@ -159,7 +159,8 @@ class StubProvider:
                  "JP2Y": 1.02, "JP5Y": 1.35, "JP10Y": 1.76, "JP30Y": 4.12, "HYG": 78.1, "VPC": 24.5, "BIZD": 19.2, "DXY": 101.1,
                  "USDJPY": 152.3, "JYVIX_PROXY": 28.7, "JPVL_PROXY": 24.2, "G5_COLV_PROXY": 17.4,
                  "GOLD_SPOT": 4320.0, "GOLD_FUTURES": 4322.0, "GOLD_ETF": 392.9, "SILVER_SPOT": 64.0, "SILVER_FUTURES": 64.6, "SILVER_ETF": 58.2,
-                 "BRENT_SPOT": 114.9, "BRENT_FUTURES": 97.5, "WTI_SPOT": 96.4, "WTI_FUTURES": 91.6, "COPPER": 6.77,
+                 "BRENT_SPOT": 114.9, "BRENT_FUTURES": 97.5, "WTI_SPOT": 96.4, "WTI_FUTURES": 91.6,
+                 "NATGAS_SPOT": 3.30, "NATGAS_FUTURES": 3.68, "COPPER": 6.77,
                  "STOCKS_SOXL": 142.3, "STOCKS_TECL": 228.2, "STOCKS_UPRO": 148.8, "STOCKS_SPXL": 284.7, "STOCKS_NVDA": 190.5,
                  "DAX": 25000.0, "FTSE100": 9500.0, "NIKKEI225": 42000.0, "TAIEX": 25000.0, "KOSPI": 3500.0}
         if key.upper() not in curve:
@@ -234,8 +235,8 @@ def test_live_sections_are_declared_and_commodities_snapshot_works(monkeypatch):
     service = offline_macro(monkeypatch)
     sections = {s["id"]: s for s in service.sections()}
     assert list(sections) == ["vix", "stocks", "comparisons", "futures_basis", "global_equities", "macro",
-                              "inflation", "labor", "pmi", "nowcasts", "housing", "consumer", "sentiment",
-                              "financial_conditions", "japan_yields", "japan_fx", "us_jp_gaps", "commodities"]
+                              "inflation", "labor", "pmi", "nowcasts", "china_flow", "housing", "consumer", "sentiment",
+                              "financial_conditions", "fed_liquidity", "japan_yields", "japan_fx", "us_jp_gaps", "commodities"]
     assert sections["vix"]["hidden"] is True and sections["macro"]["hidden"] is False
     assert sections["macro"]["curve"] is True and sections["japan_yields"]["curve"] is False
     assert {key: s["chart_mode"] for key, s in sections.items() if s["chart_mode"] is not None} == {
@@ -243,7 +244,7 @@ def test_live_sections_are_declared_and_commodities_snapshot_works(monkeypatch):
     }
     snap = service.snapshot("1d", "commodities")
     assert snap["section"]["title"] == "Commodities" and snap["curve"] == {}
-    assert list(snap["items"]) == ["GOLD", "SILVER", "BRENT", "WTI", "COPPER"]
+    assert list(snap["items"]) == ["GOLD", "SILVER", "BRENT", "WTI", "NATGAS", "COPPER"]
     gold = snap["items"]["GOLD"]
     assert gold["unit"] == "usd" and gold["metrics"]["value"] == pytest.approx(4320.0)
     assert gold["fallback"] == "daily"  # live feed offline in tests -> daily fallback
@@ -498,6 +499,9 @@ def test_variants_default_to_spot_for_oil_and_can_be_switched(monkeypatch):
     assert switched["items"]["BRENT"]["variant"] == "futures" and switched["items"]["BRENT"]["metrics"]["value"] == pytest.approx(97.5)
     assert switched["items"]["GOLD"]["variant"] == "etf" and switched["items"]["GOLD"]["metrics"]["value"] == pytest.approx(392.9)
     assert switched["items"]["WTI"]["variant"] == "futures"  # unknown variant falls back to the default
+    gas_spot = service.snapshot("3m", "commodities", {"NATGAS": "spot"})["items"]["NATGAS"]
+    assert gas_spot["variant"] == "spot" and gas_spot["daily_source"] == "stub:NATGAS_SPOT"
+    assert gas_spot["metrics"]["value"] == pytest.approx(3.30) and "Henry Hub" in gas_spot["label"]
 
 
 def test_sina_live_quotes_drive_the_commodities_cards(monkeypatch):
@@ -508,7 +512,7 @@ def test_sina_live_quotes_drive_the_commodities_cards(monkeypatch):
     t1, t2 = (start + timedelta(minutes=5)).isoformat(timespec="minutes"), (start + timedelta(minutes=10)).isoformat(timespec="minutes")
     sina = FakeSina(
         quotes={"XAU": ("伦敦金", 4283.13, 4287.28), "XAG": ("伦敦银", 64.17, 64.42), "OIL": ("布伦特原油", 99.69, 98.12),
-                "CL": ("纽约原油", 93.63, 92.16), "HG": ("美铜", 677.36, 675.35)},
+                "CL": ("纽约原油", 93.63, 92.16), "NG": ("美国天然气", 3.68, 3.66), "HG": ("美铜", 677.36, 675.35)},
         bars={("XAU", 5): [(t1, 4290.0), (t2, 4284.0)], ("HG", 5): [(t2, 677.0)]},
     )
     service = offline_macro(monkeypatch, sina=sina)
@@ -521,8 +525,11 @@ def test_sina_live_quotes_drive_the_commodities_cards(monkeypatch):
     copper = snap["items"]["COPPER"]
     assert copper["metrics"]["value"] == pytest.approx(6.7736) and copper["series"][0]["v"] == pytest.approx(6.77)  # cents -> $/lb
     assert snap["items"]["BRENT"]["metrics"]["value"] == 99.69 and snap["items"]["WTI"]["metrics"]["value"] == 93.63
+    natgas = snap["items"]["NATGAS"]
+    assert natgas["variant"] == "futures" and natgas["metrics"]["live"] is True and natgas["metrics"]["value"] == 3.68
+    assert natgas["live_source"] == "Sina hf_NG (美国天然气)" and natgas["unit"] == "usd"
     # All Sina symbols of the section were prefetched in one batch before the per-card lookups.
-    assert sina.batches[0] == ["XAU", "XAG", "OIL", "CL", "HG"]
+    assert sina.batches[0] == ["XAU", "XAG", "OIL", "CL", "NG", "HG"]
 
 
 def test_sina_1d_falls_back_to_last_session_when_market_is_closed(monkeypatch):
@@ -931,6 +938,34 @@ def test_financial_conditions_section_serves_nfci(monkeypatch):
     assert entry["series"] == [{"t": "2026-10-23", "v": -0.50}, {"t": "2026-10-30", "v": -0.459}]
     assert entry["metrics"]["value"] == pytest.approx(-0.459)
     assert entry["daily_source"] == "FRED:NFCI" and entry["unit"] == "index"
+
+
+def test_fed_liquidity_section_charts_reserves_tga_rrp_and_sofr_iorb_gap(monkeypatch):
+    service = offline_macro(monkeypatch, daily={
+        "RESERVES": [("2026-11-18", 2979.656), ("2026-11-25", 2963.667)],
+        "TGA": [("2026-11-18", 916.613), ("2026-11-25", 902.038)],
+        "RRP": [("2026-11-24", 1.2), ("2026-11-25", 0.9), ("2026-11-27", 0.5)],
+        "SOFR": [("2026-11-25", 3.95), ("2026-11-27", 3.98), ("2026-11-30", 4.03)],
+        # IORB is published for every calendar day; the gap only exists where SOFR also printed.
+        "IORB": [("2026-11-25", 3.90), ("2026-11-26", 3.90), ("2026-11-27", 3.90), ("2026-11-28", 3.90), ("2026-11-30", 3.90)],
+    })
+    section = next(s for s in service.sections() if s["id"] == "fed_liquidity")
+    assert section["tab"] == "macro" and section["daily_only"] and section["has_series"] is False
+    snap = service.snapshot("1y", "fed_liquidity")
+    groups = {g["id"]: g for g in snap["section"]["groups"]}
+    liquidity = groups["reserves_tga_rrp"]
+    assert liquidity["series"] == ["RESERVES", "TGA", "RRP"] and liquidity["unit"] == "usd_bn" and liquidity["span_gaps"] is True
+    assert groups["sofr_iorb_gap"]["series"] == ["SOFR_IORB"] and groups["sofr_iorb_gap"]["levels"][0]["value"] == 0
+    items = snap["items"]
+    assert items["RESERVES"]["metrics"]["value"] == pytest.approx(2963.667) and items["RESERVES"]["unit"] == "usd_bn"
+    assert items["RRP"]["series"][-1] == {"t": "2026-11-27", "v": 0.5}
+    gap = items["SOFR_IORB"]
+    assert [point["t"] for point in gap["series"]] == ["2026-11-25", "2026-11-27", "2026-11-30"]
+    assert [point["v"] for point in gap["series"]] == pytest.approx([5.0, 8.0, 13.0])
+    assert gap["unit"] == "bp" and gap["daily_source"] == "SOFR minus IORB"
+    # WRESBAL and WTREGEN are published in $ millions, RRPONTSYD in $ billions.
+    scales = {spec["key"]: spec["sources"][0].get("scale", 1.0) for spec in service.specs("fed_liquidity")}
+    assert scales["RESERVES"] == scales["TGA"] == 0.001 and scales["RRP"] == 1.0
 
 
 @pytest.mark.parametrize("symbol,tz,local_stamp", [
@@ -1362,3 +1397,214 @@ def test_nested_provider_fetch_does_not_deadlock(tmp_path, monkeypatch):
     worker.join(5)
     assert not worker.is_alive()
     assert result == [[("2026-01-02", 2.0)]]
+
+
+UMICH_TABLE = """
+<html><body>
+<table id="front_table">
+<tr><td></td><td>Nov</td><td>Oct</td><td>Nov</td><td>M-M</td><td>Y-Y</td></tr>
+<tr><td></td><td>2026</td><td>2026</td><td>2025</td><td>Change</td><td>Change</td></tr>
+<tr><td>Index of Consumer Sentiment</td><td class="em">51.5</td><td>48.0</td><td>51.0</td><td>+7.3%</td><td>+1.0%</td></tr>
+<tr><td>Current Economic Conditions</td><td>55.0</td><td>52.0</td><td>54.0</td><td>+5.8%</td><td>+1.9%</td></tr>
+<tr><td>Index of Consumer Expectations</td><td>49.0</td><td>45.0</td><td>49.0</td><td>+8.9%</td><td>0.0%</td></tr>
+</table>
+</body></html>
+"""
+
+
+def test_parse_umich_recent_reads_preliminary_and_reference_months():
+    from backend.market_data.macro import parse_umich_recent
+
+    assert parse_umich_recent(UMICH_TABLE) == [
+        ("2025-11-01", 51.0), ("2026-10-01", 48.0), ("2026-11-01", 51.5),
+    ]
+    with pytest.raises(RuntimeError):
+        parse_umich_recent("<html><body>no table here</body></html>")
+
+
+def test_umich_sentiment_merges_preliminary_onto_fred_history(monkeypatch):
+    service = offline_macro(monkeypatch)
+    fred_history = [("2026-08-01", 46.0), ("2026-09-01", 47.0), ("2026-10-01", 48.0)]
+    monkeypatch.setattr(service.indices, "series", lambda key, sources, external=None: fred_history, raising=False)
+
+    class Resp:
+        text = UMICH_TABLE
+        def raise_for_status(self): pass
+
+    class Http:
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def get(self, url): return Resp()
+
+    monkeypatch.setattr("backend.market_data.macro.httpx.Client", Http)
+    series = service._umich_sentiment_series({})
+    assert series[-1] == ("2026-11-01", 51.5)
+    assert ("2026-10-01", 48.0) in series and ("2025-11-01", 51.0) in series
+    assert series == sorted(series)
+
+
+def test_umich_sentiment_falls_back_to_fred_when_site_unreachable(tmp_path, monkeypatch):
+    from backend.market_data.macro import MacroService
+
+    provider = IndexHistoryProvider(tmp_path, ttl_minutes=60)
+    monkeypatch.setattr(provider, "_download", lambda url, column: [("2026-09-01", 47.0), ("2026-10-01", 48.0)])
+    service = MacroService(SETTINGS, provider, None, sina=FakeSina())
+
+    class BoomHttp:
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def get(self, url): raise RuntimeError("UMich offline")
+
+    monkeypatch.setattr("backend.market_data.macro.httpx.Client", BoomHttp)
+    sources = [{"type": "umich_sentiment", "label": "merged"}, {"type": "fred", "id": "UMCSENT", "label": "fred"}]
+    series = provider.try_series("UMCSENT", sources, service.external_fetchers())
+    assert series == [("2026-09-01", 47.0), ("2026-10-01", 48.0)]
+
+
+def test_derived_change_computes_mom_and_yoy_percent(monkeypatch):
+    base = [("2025-11-01", 51.0), ("2025-12-01", 52.0), ("2026-01-01", 50.0),
+            ("2026-09-01", 49.0), ("2026-10-01", 48.0), ("2026-11-01", 51.5)]
+    service = offline_macro(monkeypatch, daily={"UMCSENT": base})
+    items = service.snapshot("5y", "consumer")["items"]
+    mom, yoy = items["UMCSENT_MOM"], items["UMCSENT_YOY"]
+    assert mom["unit"] == "pct" and yoy["unit"] == "pct"
+    assert mom["series"][-1] == {"t": "2026-11-01", "v": pytest.approx((51.5 / 48.0 - 1) * 100)}
+    assert yoy["series"][-1] == {"t": "2026-11-01", "v": pytest.approx((51.5 / 51.0 - 1) * 100)}
+    # MoM starts at the second month (no prior reference for the first); gaps skip the missing month.
+    assert mom["series"][0]["t"] == "2025-12-01"
+    assert [p["t"] for p in mom["series"]] == ["2025-12-01", "2026-01-01", "2026-10-01", "2026-11-01"]
+    # YoY only exists where the same month a year earlier is present.
+    assert [p["t"] for p in yoy["series"]] == ["2026-11-01"]
+    assert mom["metrics"]["value"] == pytest.approx((51.5 / 48.0 - 1) * 100)
+    assert "error" not in mom and "error" not in yoy
+    group = next(g for s in service.sections() if s["id"] == "consumer"
+                 for g in s["groups"] if g["id"] == "consumer_confidence")
+    assert group["mode"] == "dual_axis" and group["right_series"] == ["UMCSENT_MOM", "UMCSENT_YOY"]
+    assert group["left_unit"] == "index" and group["right_unit"] == "pct"
+
+
+def test_housing_overlays_new_and_existing_home_medians_with_rent(monkeypatch):
+    service = offline_macro(monkeypatch, daily={
+        "RENT": [("2026-09-01", 1900.0), ("2026-10-01", 1913.0)],
+        "MEDIAN_PRICE": [("2026-09-01", 392600.0), ("2026-10-01", 391300.0)],
+        "EXISTING_PRICE": [("2026-09-01", 418200.0), ("2026-10-01", 416700.0)],
+    })
+    snap = service.snapshot("1y", "housing")
+    group = next(g for g in snap["section"]["groups"] if g["id"] == "price_vs_rent")
+    assert group["mode"] == "dual_axis"
+    assert group["series"] == ["RENT", "MEDIAN_PRICE", "EXISTING_PRICE"]
+    assert group["right_series"] == ["MEDIAN_PRICE", "EXISTING_PRICE"]
+    existing = snap["items"]["EXISTING_PRICE"]
+    assert existing["unit"] == "usd" and existing["series"][-1] == {"t": "2026-10-01", "v": 416700.0}
+    assert existing["metrics"]["value"] == 416700.0 and "error" not in existing
+    assert "NAR" in existing["daily_source"]
+
+
+def test_yoy_interpolates_a_missing_year_ago_month_but_not_a_long_gap():
+    from backend.market_data.indices import transform_series
+
+    # Oct 2025 was never published (shutdown); Sep/Nov 2025 bracket it, so Oct 2026 YoY still computes.
+    series = [("2025-09-01", 324.245), ("2025-11-01", 325.063), ("2025-12-01", 326.031),
+              ("2026-09-01", 336.298), ("2026-10-01", 337.476), ("2026-11-01", 338.0)]
+    out = dict(transform_series(series, "yoy"))
+    base = 324.245 + (325.063 - 324.245) * 0.5
+    assert out["2026-10-01"] == pytest.approx((337.476 / base - 1) * 100)
+    assert out["2026-09-01"] == pytest.approx((336.298 / 324.245 - 1) * 100)  # exact base, untouched
+    assert out["2026-11-01"] == pytest.approx((338.0 / 325.063 - 1) * 100)
+    # A gap with no published month within two months on either side is not fabricated.
+    sparse = [("2025-01-01", 100.0), ("2026-06-01", 110.0)]
+    assert "2026-06-01" not in dict(transform_series(sparse, "yoy"))
+
+
+def test_parse_sse_accounts_keeps_only_positive_regular_months():
+    from backend.market_data.macro import parse_sse_accounts
+
+    payload = {"result": [
+        {"TERM": "2026.10", "TOTAL": "159.94", "A_ACCT": "150.06", "B_ACCT": "0.04", "FUND_ACCT": "9.84"},
+        {"TERM": "2026.09", "TOTAL": "180.00", "A_ACCT": "170.00", "B_ACCT": "0.05", "FUND_ACCT": "9.95"},
+        {"TERM": "2026.11", "TOTAL": "0.00", "A_ACCT": "0.00", "B_ACCT": "0.00", "FUND_ACCT": "0.00"},
+        {"TERM": "2026年合计", "TOTAL": "3106.96", "A_ACCT": "2862.65"},
+        {"TERM": "累计总户数", "TOTAL": "45050.44", "A_ACCT": "42605.60"},
+    ]}
+    assert parse_sse_accounts(payload) == [("2026-09-01", 170.0), ("2026-10-01", 150.06)]
+    assert parse_sse_accounts(payload, "TOTAL") == [("2026-09-01", 180.0), ("2026-10-01", 159.94)]
+    assert parse_sse_accounts({"result": []}) == []
+
+
+def test_parse_cn_money_supply_reads_m1_m2_yoy_and_sorts():
+    from backend.market_data.macro import parse_cn_money_supply
+
+    rows = [
+        {"月份": "2026年10月份", "货币(M1)-同比增长": 5.9, "货币和准货币(M2)-同比增长": 8.2},
+        {"月份": "2026年09月份", "货币(M1)-同比增长": 6.1, "货币和准货币(M2)-同比增长": 8.4},
+        {"月份": "bad row", "货币(M1)-同比增长": 1.0, "货币和准货币(M2)-同比增长": 2.0},
+    ]
+    assert parse_cn_money_supply(rows) == [
+        ("2026-09-01", 6.1, 8.4), ("2026-10-01", 5.9, 8.2)]
+
+
+def test_china_section_overlays_accounts_mom_yoy_and_liquidity(monkeypatch):
+    accounts = [("2025-09-01", 160.0), ("2025-10-01", 150.0),
+                ("2026-09-01", 170.0), ("2026-10-01", 150.06)]
+    service = offline_macro(monkeypatch, daily={
+        "SSE_NEW_ACCOUNTS": accounts,
+        "CN_M1_YOY": [("2026-09-01", 6.1), ("2026-10-01", 5.9)],
+        "CN_M2_YOY": [("2026-09-01", 8.4), ("2026-10-01", 8.2)],
+    })
+    section = next(s for s in service.sections() if s["id"] == "china_flow")
+    assert section["tab"] == "china" and section["daily_only"]
+    snap = service.snapshot("5y", "china_flow")
+    groups = {g["id"]: g for g in snap["section"]["groups"]}
+    acc = groups["new_accounts"]
+    assert acc["mode"] == "dual_axis"
+    assert acc["series"] == ["SSE_NEW_ACCOUNTS", "SSE_NEW_ACCOUNTS_MOM", "SSE_NEW_ACCOUNTS_YOY"]
+    assert acc["right_series"] == ["SSE_NEW_ACCOUNTS_MOM", "SSE_NEW_ACCOUNTS_YOY"]
+    assert acc["dashed_series"] == ["SSE_NEW_ACCOUNTS_MOM", "SSE_NEW_ACCOUNTS_YOY"]
+    items = snap["items"]
+    assert items["SSE_NEW_ACCOUNTS"]["series"][-1] == {"t": "2026-10-01", "v": 150.06}
+    assert items["SSE_NEW_ACCOUNTS_MOM"]["series"][-1] == {"t": "2026-10-01", "v": pytest.approx((150.06 / 170.0 - 1) * 100)}
+    assert items["SSE_NEW_ACCOUNTS_YOY"]["series"][-1] == {"t": "2026-10-01", "v": pytest.approx((150.06 / 150.0 - 1) * 100)}
+    liq = groups["liquidity"]
+    assert liq["mode"] == "rate_level" and liq["series"] == ["CN_M1_YOY", "CN_M2_YOY", "CN_M1_M2_SPREAD"]
+    assert items["CN_M1_M2_SPREAD"]["series"][-1] == {"t": "2026-10-01", "v": pytest.approx(5.9 - 8.2)}
+    assert "SSE" in items["SSE_NEW_ACCOUNTS"]["daily_source"]
+
+
+def test_cn_money_supply_fetcher_selects_the_right_column(monkeypatch):
+    service = offline_macro(monkeypatch)
+    parsed = [("2026-09-01", 3.2, 7.2), ("2026-10-01", 4.4, 7.1)]
+    monkeypatch.setattr(service, "_slow", lambda key, fetch: parsed)
+    assert service._cn_money_supply_series({"measure": "M1"}) == [("2026-09-01", 3.2), ("2026-10-01", 4.4)]
+    assert service._cn_money_supply_series({"measure": "M2"}) == [("2026-09-01", 7.2), ("2026-10-01", 7.1)]
+
+
+def test_parse_cn_fin_balance_reads_daily_rows():
+    from backend.market_data.macro import parse_cn_fin_balance
+
+    rows = [
+        {"STATISTICS_DATE": "2026-11-25 00:00:00", "FIN_BALANCE": 21213.69739264},
+        {"STATISTICS_DATE": "2026-11-24 00:00:00", "FIN_BALANCE": 21300.0},
+        {"STATISTICS_DATE": "bad", "FIN_BALANCE": 1.0},
+        {"STATISTICS_DATE": "2026-11-23 00:00:00", "FIN_BALANCE": None},
+    ]
+    assert parse_cn_fin_balance(rows) == [("2026-11-24", 21300.0), ("2026-11-25", 21213.69739264)]
+
+
+def test_china_margin_balance_mom_yoy_reference_month_ends(monkeypatch):
+    daily_balance = [("2025-10-31", 18000.0), ("2025-11-28", 18500.0), ("2025-11-30", 18600.0),
+                     ("2026-10-30", 20000.0), ("2026-10-31", 20100.0),
+                     ("2026-11-24", 21300.0), ("2026-11-25", 21213.7)]
+    service = offline_macro(monkeypatch, daily={"CN_FIN_BALANCE": daily_balance})
+    snap = service.snapshot("5y", "china_flow")
+    group = next(g for g in snap["section"]["groups"] if g["id"] == "margin_balance")
+    assert group["mode"] == "dual_axis"
+    assert group["right_series"] == ["CN_FIN_BALANCE_MOM", "CN_FIN_BALANCE_YOY"]
+    assert group["dashed_series"] == ["CN_FIN_BALANCE_MOM", "CN_FIN_BALANCE_YOY"]
+    items = snap["items"]
+    assert items["CN_FIN_BALANCE"]["series"][-1] == {"t": "2026-11-25", "v": 21213.7}
+    # MoM/YoY for a daily series reference the last observation of the comparison month.
+    assert items["CN_FIN_BALANCE_MOM"]["series"][-1] == {"t": "2026-11-25", "v": pytest.approx((21213.7 / 20100.0 - 1) * 100)}
+    assert items["CN_FIN_BALANCE_YOY"]["series"][-1] == {"t": "2026-11-25", "v": pytest.approx((21213.7 / 18600.0 - 1) * 100)}
+    assert "Eastmoney" in items["CN_FIN_BALANCE"]["daily_source"]

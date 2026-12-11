@@ -38,6 +38,11 @@ TRADINGVIEW_CALENDAR_URL = "https://economic-calendar.tradingview.com/events"
 AAII_SENTIMENT_URL = "https://www.aaii.com/sentimentsurvey"
 SHILLER_DATA_URL = "https://shillerdata.com/"
 CFTC_COT_URL = "https://publicreporting.cftc.gov/resource/6dca-aqww.json"
+UMICH_RECENT_URL = "https://www.sca.isr.umich.edu/"
+SSE_ACCOUNT_QUERY_URL = "https://query.sse.com.cn/commonQuery.do"
+SSE_ACCOUNT_SQL_ID = "COMMON_SSE_TZZ_M_ALL_ACCT_C"
+SSE_ACCOUNT_FIRST_YEAR = 2022  # earlier monthly reports live in a separate pre-2022 archive
+EASTMONEY_MARGIN_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
 REDBOOK_WINDOW_DAYS = 92
 MACRO_SLOW_TTL = 12 * 3600
 
@@ -406,6 +411,104 @@ def parse_shiller_cape(rows) -> List[Tuple[str, float]]:
     return sorted(out.items())
 
 
+_UMICH_MONTHS = {name: i for i, name in enumerate(
+    ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"], start=1)}
+
+
+def parse_umich_recent(text: str) -> List[Tuple[str, float]]:
+    """Latest Index of Consumer Sentiment readings from UMich's public recent-results table.
+
+    The leading columns are the current-month preliminary reading and the two prior reference months;
+    FRED's UMCSENT only carries finalized months, so it lags this preliminary release by a few weeks.
+    """
+    table = re.search(r'<table[^>]*id="front_table".*?</table>', text, flags=re.S)
+    if not table:
+        raise RuntimeError("UMich recent-results table not found")
+    rows = []
+    for row in re.finditer(r"<tr.*?</tr>", table.group(0), flags=re.S):
+        cells = [html.unescape(re.sub(r"<[^>]+>", " ", cell)).strip()
+                 for cell in re.findall(r"<td.*?</td>", row.group(0), flags=re.S)]
+        rows.append(cells)
+    if len(rows) < 3:
+        raise RuntimeError("UMich recent-results table has no data rows")
+    months, years = rows[0], rows[1]
+    col_dates: Dict[int, str] = {}
+    for idx in range(1, min(len(months), len(years))):
+        month, year = months[idx].strip(), years[idx].strip()
+        if month in _UMICH_MONTHS and re.fullmatch(r"\d{4}", year):
+            col_dates[idx] = f"{year}-{_UMICH_MONTHS[month]:02d}-01"
+    sentiment = next((r for r in rows[2:] if r and "consumer sentiment" in r[0].lower()), None)
+    if not sentiment:
+        raise RuntimeError("UMich Index of Consumer Sentiment row not found")
+    out: List[Tuple[str, float]] = []
+    for idx, day in col_dates.items():
+        if idx >= len(sentiment):
+            continue
+        try:
+            value = float(sentiment[idx].replace(",", ""))
+        except ValueError:
+            continue
+        if math.isfinite(value):
+            out.append((day, value))
+    if not out:
+        raise RuntimeError("no UMich sentiment values parsed")
+    return sorted(out)
+
+
+def parse_sse_accounts(payload: dict, column: str = "A_ACCT") -> List[Tuple[str, float]]:
+    """Monthly new-account openings from the SSE statistical report query.
+
+    Rows mix real months (TERM '2026.10') with year totals, cumulative totals and zero-filled
+    future months; keep only positive regular months. Values are in 万户 (10k accounts).
+    """
+    out: List[Tuple[str, float]] = []
+    for row in payload.get("result") or []:
+        term = str(row.get("TERM", ""))
+        match = re.fullmatch(r"(\d{4})\.(\d{2})", term)
+        if not match:
+            continue
+        try:
+            value = float(row.get(column))
+        except (TypeError, ValueError):
+            continue
+        if value > 0 and math.isfinite(value):
+            out.append((f"{match.group(1)}-{match.group(2)}-01", value))
+    return sorted(out)
+
+
+def parse_cn_money_supply(rows: List[dict]) -> List[Tuple[str, float, float]]:
+    """(month, M1 YoY %, M2 YoY %) from Eastmoney's PBOC money-supply table."""
+    out: List[Tuple[str, float, float]] = []
+    for row in rows:
+        match = re.search(r"(\d{4})年(\d{1,2})月", str(row.get("月份", "")))
+        if not match:
+            continue
+        try:
+            m1 = float(row["货币(M1)-同比增长"])
+            m2 = float(row["货币和准货币(M2)-同比增长"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if math.isfinite(m1) and math.isfinite(m2):
+            out.append((f"{match.group(1)}-{int(match.group(2)):02d}-01", m1, m2))
+    return sorted(out)
+
+
+def parse_cn_fin_balance(rows: List[dict]) -> List[Tuple[str, float]]:
+    """Daily combined SSE+SZSE financing balance (融资余额, 亿元) from Eastmoney's margin summary."""
+    out: List[Tuple[str, float]] = []
+    for row in rows:
+        day = str(row.get("STATISTICS_DATE", ""))[:10]
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+            continue
+        try:
+            value = float(row.get("FIN_BALANCE"))
+        except (TypeError, ValueError):
+            continue
+        if value > 0 and math.isfinite(value):
+            out.append((day, value))
+    return sorted(out)
+
+
 class MacroService:
     def __init__(self, settings: Settings, indices: IndexHistoryProvider, client=None, sina: Optional[SinaClient] = None):
         self.settings = settings
@@ -429,6 +532,10 @@ class MacroService:
             "cleveland_nowcast": self._cleveland_series,
             "zillow_zori": self._zillow_series,
             "redbook": self._redbook_series,
+            "umich_sentiment": self._umich_sentiment_series,
+            "sse_new_accounts": self._sse_new_accounts_series,
+            "cn_money_supply": self._cn_money_supply_series,
+            "cn_fin_balance": self._cn_fin_balance_series,
             "ratio": self._ratio_series,
             "cnn_putcall": self._cnn_put_call_series,
             "aaii": self._aaii_series,
@@ -528,6 +635,99 @@ class MacroService:
             return sorted(merged.items())
 
         return self._slow(("redbook", str(years)), fetch)
+
+    def _umich_sentiment_series(self, src: dict) -> List[Tuple[str, float]]:
+        """FRED's finalized UMCSENT history plus UMich's latest preliminary reading merged on top.
+
+        FRED only publishes finalized months, so the current-month preliminary release (published
+        mid-month by the University of Michigan) is missing there; merge it in from UMich's own table.
+        """
+        def fetch() -> List[Tuple[str, float]]:
+            base = dict(self.indices.series("umcsent_fred", [{"type": "fred", "id": "UMCSENT", "label": "U. Michigan via FRED"}]))
+            with httpx.Client(timeout=max(self.timeout, 30.0), follow_redirects=True, headers=BROWSER_HEADERS) as http:
+                resp = http.get(UMICH_RECENT_URL)
+                resp.raise_for_status()
+                recent = parse_umich_recent(resp.text)
+            merged = dict(base)
+            for day, value in recent:
+                merged[day] = value
+            series = sorted(merged.items())
+            log.info("UMich sentiment: %d points through %s (FRED %d finalized + %d recent readings)",
+                     len(series), series[-1][0], len(base), len(recent))
+            return series
+
+        return self._slow(("umich", "sentiment"), fetch)
+
+    def _sse_new_accounts_series(self, src: dict) -> List[Tuple[str, float]]:
+        """SSE monthly new A-share account openings (万户), one query per year since 2022."""
+        column = str(src.get("measure", "A_ACCT")).upper()
+
+        def fetch() -> List[Tuple[str, float]]:
+            merged: Dict[str, float] = {}
+            headers = {**BROWSER_HEADERS, "Referer": "https://www.sse.com.cn/"}
+            with httpx.Client(timeout=max(self.timeout, 30.0), follow_redirects=True, headers=headers) as http:
+                for year in range(SSE_ACCOUNT_FIRST_YEAR, date.today().year + 1):
+                    params = {"sqlId": SSE_ACCOUNT_SQL_ID, "isPagination": "false"}
+                    # MDATE must be an already-published month; omitting it returns the current year.
+                    if year < date.today().year:
+                        params["MDATE"] = f"{year}12"
+                    resp = http.get(SSE_ACCOUNT_QUERY_URL, params=params)
+                    resp.raise_for_status()
+                    for day, value in parse_sse_accounts(resp.json(), column):
+                        merged[day] = value
+            if not merged:
+                raise RuntimeError("SSE new-account query returned no monthly rows")
+            series = sorted(merged.items())
+            log.info("SSE new accounts: %d months through %s", len(series), series[-1][0])
+            return series
+
+        return self._slow(("sse", f"new_accounts_{column}"), fetch)
+
+    def _cn_money_supply_series(self, src: dict) -> List[Tuple[str, float]]:
+        """PBOC M1/M2 year-over-year growth via Eastmoney (akshare)."""
+        measure = str(src.get("measure", "M1")).upper()
+
+        def fetch() -> List[Tuple[str, float, float]]:
+            import akshare as ak
+            rows = ak.macro_china_money_supply().to_dict("records")
+            parsed = parse_cn_money_supply(rows)
+            if not parsed:
+                raise RuntimeError("no PBOC money-supply rows parsed")
+            return parsed
+
+        parsed = self._slow(("cn", "money_supply"), fetch)
+        idx = 0 if measure == "M1" else 1
+        return [(day, values[idx]) for day, *values in parsed]
+
+    def _cn_fin_balance_series(self, src: dict) -> List[Tuple[str, float]]:
+        """Daily combined financing balance via Eastmoney; pages back far enough for a 5y chart plus its YoY base."""
+        def fetch() -> List[Tuple[str, float]]:
+            cutoff = (date.today() - timedelta(days=2300)).isoformat()
+            merged: Dict[str, float] = {}
+            with httpx.Client(timeout=max(self.timeout, 30.0), follow_redirects=True, headers=BROWSER_HEADERS) as http:
+                page, pages = 1, 1
+                while page <= min(pages, 10):
+                    resp = http.get(EASTMONEY_MARGIN_URL, params={
+                        "reportName": "RPTA_WEB_MARGIN_DAILYTRADE", "columns": "ALL",
+                        "pageNumber": str(page), "pageSize": "500",
+                        "sortColumns": "STATISTICS_DATE", "sortTypes": "-1",
+                        "p": str(page), "pageNo": str(page), "pageNum": str(page)})
+                    resp.raise_for_status()
+                    result = resp.json().get("result") or {}
+                    pages = int(result.get("pages") or 1)
+                    rows = result.get("data") or []
+                    for day, value in parse_cn_fin_balance(rows):
+                        merged[day] = value
+                    if not rows or min(merged) <= cutoff:
+                        break
+                    page += 1
+            if not merged:
+                raise RuntimeError("Eastmoney margin summary returned no rows")
+            series = sorted(merged.items())
+            log.info("CN financing balance: %d days through %s", len(series), series[-1][0])
+            return series
+
+        return self._slow(("cn", "fin_balance"), fetch)
 
     def _ratio_series(self, src: dict) -> List[Tuple[str, float]]:
         numerator = src.get("numerator") or {}
@@ -670,8 +870,9 @@ class MacroService:
                     # groups (e.g. the daily comparisons) renders as overlay cards alone.
                     "has_series": any(key not in group_keys for key in series_keys),
                     "daily_only": bool(section.get("daily_only", False)),
-                    # UI tab: live tape stays on Markets, daily/infrequent data moves to Macro & Fundamentals.
-                    "tab": "macro" if str(section.get("tab", "")).lower() == "macro" else "markets",
+                    # UI tab: live tape stays on Markets, daily/infrequent data moves to Macro & Fundamentals
+                    # or the China tab.
+                    "tab": str(section.get("tab", "")).lower() if str(section.get("tab", "")).lower() in ("macro", "china") else "markets",
                     "ranges": section["ranges"] if isinstance(section.get("ranges"), list) else list(RANGE_KEYS),
                     "default_range": section.get("default_range", self.settings.get("macro.default_range", "1d")),
                     "refresh_seconds": float(section.get("refresh_seconds", self.live_ttl)),
@@ -794,8 +995,24 @@ class MacroService:
                 return []
             trail.add(key)
             sources = spec.get("sources", [])
-            derived = next((src for src in sources if str(src.get("type", "")).lower() in ("derived_spread", "derived_basis")), None)
-            if derived and str(derived.get("type", "")).lower() == "derived_basis":
+            derived = next((src for src in sources if str(src.get("type", "")).lower() in ("derived_spread", "derived_basis", "derived_change")), None)
+            if derived and str(derived.get("type", "")).lower() == "derived_change":
+                # Percent change versus the observation N calendar months earlier (1 = MoM, 12 = YoY).
+                # Matching by calendar month rather than row position keeps gaps from shifting the reference.
+                base = daily_for(str(derived.get("base", "")).upper(), trail)
+                months = max(1, int(derived.get("months", 1)))
+                by_month = {day[:7]: value for day, value in base}
+                daily = []
+                for day, value in base:
+                    year, month = int(day[:4]), int(day[5:7])
+                    ref_year, ref_month = divmod(year * 12 + (month - 1) - months, 12)
+                    ref = by_month.get(f"{ref_year:04d}-{ref_month + 1:02d}")
+                    if ref is None or ref == 0:
+                        continue
+                    change = (value / ref - 1.0) * 100.0
+                    if math.isfinite(change):
+                        daily.append((day, change))
+            elif derived and str(derived.get("type", "")).lower() == "derived_basis":
                 futures = self.indices.try_series(f"{key.lower()}_futures", [derived.get("futures") or {}], fetchers) or []
                 spot = self.indices.try_series(f"{key.lower()}_spot", [derived.get("spot") or {}], fetchers) or []
                 spot_by_date = dict(spot)
@@ -855,9 +1072,10 @@ class MacroService:
             entry["variant"] = variant_name
             entry["variants"] = [{"name": n, "label": (v or {}).get("label", n)} for n, v in (raw_spec.get("variants") or {}).items()]
             entry["note"] = spec.get("note")
-            derived_source = next((src for src in spec.get("sources", []) if str(src.get("type", "")).lower() in ("derived_spread", "derived_basis")), None)
+            derived_source = next((src for src in spec.get("sources", []) if str(src.get("type", "")).lower() in ("derived_spread", "derived_basis", "derived_change")), None)
             if derived_source:
-                default_label = "Derived basis" if str(derived_source.get("type", "")).lower() == "derived_basis" else "Derived spread"
+                dtype = str(derived_source.get("type", "")).lower()
+                default_label = {"derived_basis": "Derived basis", "derived_change": "Derived change"}.get(dtype, "Derived spread")
                 entry["daily_source"] = derived_source.get("label", default_label)
             else:
                 entry["daily_source"] = self.indices.source_used.get(series_key.lower())

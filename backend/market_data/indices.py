@@ -109,6 +109,28 @@ def _minus_years(day: str, years: int) -> str:
     return f"{year:04d}-{month:02d}-{date_:02d}"
 
 
+def _interpolated_month(by_day: Dict[str, float], target: str, span: int = 2) -> Optional[float]:
+    """Linearly estimate a missing monthly index from the nearest published months on either side.
+
+    Fills short publication gaps (e.g. the Oct 2025 CPI that was never collected during the government
+    shutdown) so a year-over-year base still exists; refuses to fabricate across a gap longer than `span`
+    months on either side.
+    """
+    year, month = int(target[:4]), int(target[5:7])
+
+    def shift(k: int) -> str:
+        yy, mm = divmod(year * 12 + (month - 1) + k, 12)
+        return f"{yy:04d}-{mm + 1:02d}-01"
+
+    before = next(((k, by_day[shift(-k)]) for k in range(1, span + 1) if shift(-k) in by_day), None)
+    after = next(((k, by_day[shift(k)]) for k in range(1, span + 1) if shift(k) in by_day), None)
+    if not before or not after:
+        return None
+    kb, vb = before
+    ka, va = after
+    return vb + (va - vb) * (kb / (kb + ka))
+
+
 def transform_series(series: Series, transform: Optional[str] = None, scale: float = 1.0) -> Series:
     """Derived views of an ascending series: year-over-year, change, or percent change."""
     name = (transform or "").strip().lower()
@@ -122,7 +144,10 @@ def transform_series(series: Series, transform: Optional[str] = None, scale: flo
         by_day = dict(series)
         out = []
         for day, value in series:
-            prior = by_day.get(_minus_years(day, 1))
+            target = _minus_years(day, 1)
+            prior = by_day.get(target)
+            if prior is None:
+                prior = _interpolated_month(by_day, target)
             if prior:
                 out.append((day, (value / prior - 1.0) * 100.0))
     else:
